@@ -216,6 +216,35 @@ mod windows_gdi {
         assert_eq!((apart - plain, wider - width), (8 * 3, 9 * 3));
     }
 
+    /// The Simplified Chinese face for lines Inter has no glyphs for: Noto Sans CJK SC or Noto Sans SC where
+    /// installed, else Microsoft's Simplified Chinese UI faces, or SimHei.
+    fn zh_cn_body() -> &'static Vec<u16> {
+        static FACE: OnceLock<Vec<u16>> = OnceLock::new();
+        FACE.get_or_init(|| installed(&["Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "SimHei"]))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn simplified_chinese_body_draws_chinese_itself() {
+        let body = zh_cn_body();
+        // SAFETY: self-owned DC and font objects, deleted before returning.
+        unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            assert!(!dc.is_null());
+            let font = CreateFontW(-24, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, body.as_ptr());
+            assert!(!font.is_null());
+            let old = SelectObject(dc, font);
+            let chars: Vec<u16> = "\u{8BBE}\u{7F6E}".encode_utf16().collect();
+            let mut glyphs = [0u16; 2];
+            GetGlyphIndicesW(dc, chars.as_ptr(), 2, glyphs.as_mut_ptr(), MARK_MISSING);
+            SelectObject(dc, old);
+            DeleteObject(font);
+            DeleteDC(dc);
+            assert_ne!(glyphs[0], MISSING, "chosen body face draws Chinese without font linking");
+            assert_ne!(glyphs[0], glyphs[1], "different characters get different glyphs");
+        }
+    }
+
     /// Inter is drawn although this PC never had it installed, each weight from its own file; a line it has no glyphs
     /// for is drawn all the same, in the system's type.
     #[cfg(test)]
@@ -266,9 +295,10 @@ mod windows_gdi {
             body: installed(&["Segoe UI Variable Text", "Segoe UI", "Tahoma"]),
             icons: installed(&["Segoe Fluent Icons", "Segoe MDL2 Assets"]),
         });
+        let body = if suspect_core::i18n::language() == "zh-CN" { zh_cn_body() } else { &faces.body };
         let system = match weight {
-            Weight::Regular => (&faces.body, FW_NORMAL),
-            Weight::Semibold => (&faces.body, FW_SEMIBOLD),
+            Weight::Regular => (body, FW_NORMAL),
+            Weight::Semibold => (body, FW_SEMIBOLD),
             Weight::Icon => (&faces.icons, FW_NORMAL),
         };
         let own = faces.own.as_ref().filter(|_| weight != Weight::Icon).map(|[regular, semibold]| match weight {
@@ -292,7 +322,7 @@ mod windows_gdi {
             }
             let old_font = SelectObject(dc, font);
             // A line with a character Inter has no glyph for (Chinese, a rare sign) is drawn whole in the system's
-            // type, which finds one.
+            // type for it (for Simplified Chinese, in `zh_cn_body`), which finds one.
             if own.is_some() {
                 let mut glyphs = vec![0u16; units.len()];
                 let got = GetGlyphIndicesW(dc, units.as_ptr(), count, glyphs.as_mut_ptr(), MARK_MISSING);
