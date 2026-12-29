@@ -139,9 +139,14 @@ mod windows_gdi {
         }
     }
 
+    /// The first of `families` that `present` accepts; the first of all where `present` accepts none.
+    fn first_matching(families: &[&str], present: impl Fn(&str) -> bool) -> Vec<u16> {
+        wide(families.iter().copied().find(|family| present(family)).unwrap_or(families[0]))
+    }
+
     /// The first of `families` that the system has; the first of all where it has none.
     fn installed(families: &[&str]) -> Vec<u16> {
-        wide(families.iter().copied().find(|family| has(family)).unwrap_or(families[0]))
+        first_matching(families, has)
     }
 
     /// What the system knows Inter's two weights by, once they are given to this process alone from the bytes the
@@ -216,33 +221,76 @@ mod windows_gdi {
         assert_eq!((apart - plain, wider - width), (8 * 3, 9 * 3));
     }
 
+    const ZH_CN_BODIES: &[&str] = &["Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "SimHei"];
+
     /// The Simplified Chinese face for lines Inter has no glyphs for: Noto Sans CJK SC or Noto Sans SC where
     /// installed, else Microsoft's Simplified Chinese UI faces, or SimHei.
     fn zh_cn_body() -> &'static Vec<u16> {
         static FACE: OnceLock<Vec<u16>> = OnceLock::new();
-        FACE.get_or_init(|| installed(&["Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "SimHei"]))
+        FACE.get_or_init(|| installed(ZH_CN_BODIES))
     }
 
     #[cfg(test)]
     #[test]
     fn simplified_chinese_body_draws_chinese_itself() {
+        // Only an installed face is tested here; a machine with none of these faces installed is covered by the
+        // separate fallback test below.
+        let Some(expected) = ZH_CN_BODIES.iter().copied().find(|family| has(family)) else {
+            return;
+        };
         let body = zh_cn_body();
-        // SAFETY: self-owned DC and font objects, deleted before returning.
-        unsafe {
-            let dc = CreateCompatibleDC(std::ptr::null_mut());
-            assert!(!dc.is_null());
-            let font = CreateFontW(-24, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, body.as_ptr());
-            assert!(!font.is_null());
-            let old = SelectObject(dc, font);
-            let chars: Vec<u16> = "\u{8BBE}\u{7F6E}".encode_utf16().collect();
-            let mut glyphs = [0u16; 2];
-            GetGlyphIndicesW(dc, chars.as_ptr(), 2, glyphs.as_mut_ptr(), MARK_MISSING);
-            SelectObject(dc, old);
-            DeleteObject(font);
-            DeleteDC(dc);
-            assert_ne!(glyphs[0], MISSING, "chosen body face draws Chinese without font linking");
-            assert_ne!(glyphs[0], glyphs[1], "different characters get different glyphs");
+        assert_eq!(body, &wide(expected), "selected an installed candidate, not the no-font fallback");
+
+        const SAMPLE: &str = "\u{8BBE}\u{7F6E}";
+        let expected_count = SAMPLE.encode_utf16().count() as u32;
+        // Returns (face GDI actually gave, GetGlyphIndicesW return value, glyph indices) after freeing handles.
+        let probe = || -> Option<(String, u32, Vec<u16>)> {
+            // SAFETY: self-owned DC and font objects, deleted before returning on every path.
+            unsafe {
+                let dc = CreateCompatibleDC(std::ptr::null_mut());
+                if dc.is_null() {
+                    return None;
+                }
+                let font = CreateFontW(-24, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, body.as_ptr());
+                if font.is_null() {
+                    DeleteDC(dc);
+                    return None;
+                }
+                let old = SelectObject(dc, font);
+                if old.is_null() {
+                    DeleteObject(font);
+                    DeleteDC(dc);
+                    return None;
+                }
+                let mut face = [0u16; 64];
+                let face_len = usize::try_from(GetTextFaceW(dc, face.len() as i32, face.as_mut_ptr())).unwrap_or(0).min(face.len());
+                let chars: Vec<u16> = SAMPLE.encode_utf16().collect();
+                let mut glyphs = vec![0u16; chars.len()];
+                let returned = GetGlyphIndicesW(dc, chars.as_ptr(), chars.len() as i32, glyphs.as_mut_ptr(), MARK_MISSING);
+                SelectObject(dc, old);
+                DeleteObject(font);
+                DeleteDC(dc);
+                let name = String::from_utf16_lossy(&face[..face_len]).trim_end_matches('\0').to_owned();
+                Some((name, returned, glyphs))
+            }
+        };
+
+        let (face, returned, glyphs) = probe().expect("a device context with the body font selected");
+        assert!(face.eq_ignore_ascii_case(expected), "GDI gave {face:?} instead of {expected:?}, substituting another font");
+        assert_eq!(returned, expected_count, "GetGlyphIndicesW failed or did not return one index per character");
+        for (i, glyph) in glyphs.iter().enumerate() {
+            assert_ne!(*glyph, MISSING, "character {i} missing from body face");
         }
+        assert_ne!(glyphs[0], glyphs[1], "different characters get different glyphs");
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn simplified_chinese_body_without_cjk_fonts_falls_back_to_first_candidate() {
+        let missing = ["Suspect CJK Font Nobody Has A", "Suspect CJK Font Nobody Has B"];
+        assert_eq!(installed(&missing), wide(missing[0]), "installed() keeps its first-name fallback when nothing matches");
+        assert_eq!(first_matching(ZH_CN_BODIES, |_| false), wide(ZH_CN_BODIES[0]), "with no CJK body installed, the first candidate is named");
+        assert_eq!(first_matching(ZH_CN_BODIES, |family| family == "Microsoft YaHei UI"), wide("Microsoft YaHei UI"), "an installed later candidate wins over the fallback");
     }
 
     /// Inter is drawn although this PC never had it installed, each weight from its own file; a line it has no glyphs
