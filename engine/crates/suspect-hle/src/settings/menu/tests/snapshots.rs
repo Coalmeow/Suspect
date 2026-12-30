@@ -40,8 +40,9 @@ fn snapshots_of_the_menu() {
             let said = String::from_utf8_lossy(&output.stdout);
             (!output.status.success() || !said.contains("1 passed")).then(|| format!("{language}: {said}{}", String::from_utf8_lossy(&output.stderr)))
         };
-        // All at once: measuring every row takes each a while.
-        let failed: Vec<String> = ["en", "es", "zh-CN"].map(start).into_iter().filter_map(drawn).collect();
+        // All at once: measuring every row takes each a while. Every own catalog present in this build.
+        let tags: Vec<&'static str> = suspect_core::i18n::languages().map(|(tag, _)| tag).filter(|tag| suspect_core::i18n::own::has(tag)).collect();
+        let failed: Vec<String> = tags.into_iter().map(start).map(|(language, child)| (language as &str, child)).filter_map(drawn).collect();
         assert!(failed.is_empty(), "{}", failed.join("\n"));
         return;
     };

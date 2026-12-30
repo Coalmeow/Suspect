@@ -113,14 +113,13 @@ fn engine_text(id: SettingId, part: &str) -> Option<&'static str> {
     match i18n::language() {
         "en" if !REWORDED.contains(&id) => None,
         "en" => row_text(id, part),
-        lang if own::has_catalog(lang) && !id.is_raw() => row_text(id, part),
+        tag if own::has(tag) && !id.is_raw() => row_text(id, part),
         _ => engine_translation(id, part).or_else(|| REWORDED.contains(&id).then(|| row_text(id, part)).flatten()),
     }
 }
 
 fn own_text(def: &OwnDef, part: &str, english: &'static str) -> &'static str {
-    let lang = i18n::language();
-    if lang == "en" || !own::has_catalog(lang) {
+    if i18n::language() == "en" || !own::has(i18n::language()) {
         return english;
     }
     own::lookup(&format!("own.{}.{part}", def.key)).unwrap_or(english)
@@ -219,11 +218,7 @@ pub(super) fn engine_choice(id: SettingId, text: &'static str) -> String {
     let text = if text.is_empty() { "Default" } else { text };
     match i18n::language() {
         "en" => capital(text),
-        "es" => capital(own::known("menu.choice", text)),
-        lang if own::has_catalog(lang) => {
-            let key = format!("menu.choice.{}", own::slug(text));
-            capital(own::lookup(&key).or_else(|| i18n::translated(&key)).unwrap_or(text))
-        }
+        tag if own::has(tag) => capital(own::known("menu.choice", text)),
         _ => capital(i18n::translated(&format!("menu.choice.{}", own::slug(text))).unwrap_or(text)),
     }
 }
@@ -264,6 +259,11 @@ mod tests {
                 Some((key.trim_start_matches('"').to_owned(), value.trim_end_matches('"').replace("\\\"", "\"")))
             })
             .collect()
+    }
+
+    /// The tags of the own catalogs present in this build (`fr` too once its file is there).
+    fn own_catalog_tags() -> impl Iterator<Item = &'static str> {
+        i18n::languages().map(|(tag, _)| tag).filter(|tag| own::has(tag))
     }
 
     fn named(id: SettingId, part: &str) -> String {
@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn every_reason_has_room_under_the_rows() {
         use super::super::view::{REASON_LINES, WIDE, lines};
-        for tag in ["en", "es", "zh-CN"] {
+        for tag in own_catalog_tags() {
             let of_a_reason = |key: &str| ["menu.why.", "menu.lock.", "running.why.", "running.nr_look_", "truth."].iter().any(|part| key.starts_with(part));
             let cut: Vec<_> = catalog(tag).into_iter().filter(|(key, text)| of_a_reason(key) && lines(text, WIDE, 13.0) > REASON_LINES).collect();
             assert!(cut.is_empty(), "{tag}: {cut:?}");
@@ -360,7 +360,7 @@ mod tests {
     /// waiting and done apart. Read from the files so the process's language stays untouched.
     #[test]
     fn every_language_keeps_its_notes_colours_apart() {
-        for tag in ["en", "es", "zh-CN"] {
+        for tag in own_catalog_tags() {
             let texts = catalog(tag);
             let in_language = |note: &str| {
                 let one_of = |keys: &[&str]| keys.iter().any(|key| is_said(note, &texts[*key]));

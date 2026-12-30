@@ -1474,7 +1474,10 @@ mod tests {
         for (key, english, spanish) in cases {
             assert_eq!((catalog_text("en", key), catalog_text("es", key)), (english.to_owned(), spanish.to_owned()), "{key}");
         }
-        for (language, few, two_s) in [("en", "20 draws", "2 s"), ("es", "20 dibujos", "2 s"), ("zh-CN", "20 次", "2 秒")] {
+        for (language, few, two_s) in [("en", "20 draws", "2 s"), ("es", "20 dibujos", "2 s"), ("fr", "20 ", "2 s"), ("zh-CN", "20 次", "2 秒")]
+            .into_iter()
+            .filter(|entry| suspect_core::i18n::own::has(entry.0))
+        {
             let rule = catalog_text(language, "perf.play_rule");
             assert!(rule.contains("500 ms") && rule.contains(few) && rule.contains(two_s), "{language}: {rule}");
         }
@@ -1855,7 +1858,7 @@ mod tests {
             return;
         }
         let mut wrong = Vec::new();
-        for language in ["en", "es", "zh-CN"] {
+        for language in suspect_core::i18n::languages().map(|(tag, _)| tag).filter(|tag| suspect_core::i18n::own::has(tag)) {
             suspect_core::i18n::set_language(Some(language));
             for mode in MODES {
                 let mut no_times = widest(mode);
@@ -1900,5 +1903,22 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} places:\n{}", wrong.len(), wrong.join("\n"));
+        // Switching French -> Simplified Chinese -> English reads each new catalog (or its English fallback),
+        // never words left over from the previous language. This child process belongs to this test alone.
+        let fr_settings = if suspect_core::i18n::own::has("fr") { "Réglages" } else { "Settings" };
+        for (tag, settings) in [
+            ("fr", fr_settings),
+            ("zh-CN", "设置"),
+            ("en", "Settings"),
+            ("fr", fr_settings),
+            ("zh-CN", "设置"),
+            ("en", "Settings"),
+        ] {
+            suspect_core::i18n::set_language(Some(tag));
+            assert_eq!(suspect_core::i18n::language(), tag, "{tag}");
+            assert_eq!(suspect_core::i18n::own::text("overlay.settings"), settings, "after switch to {tag}");
+            assert_eq!(suspect_core::i18n::own::lookup("overlay.no_such_text"), None, "{tag}");
+        }
+        suspect_core::i18n::set_language(Some("en"));
     }
 }
